@@ -24,10 +24,8 @@ html,body{height:100%;background:#000;color:var(--ink);font:16px/1.4 Inter,syste
 .slide{position:absolute;inset:0;opacity:0;transition:opacity 2.5s cubic-bezier(.45,0,.2,1);overflow:hidden;will-change:opacity}
 .slide.on{opacity:1}
 .slide img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 50%}
-.slide.tall img{object-fit:contain;filter:drop-shadow(0 0 40px rgba(0,0,0,.45))}
-.duo{position:absolute;inset:0;display:flex;justify-content:center;align-items:stretch;gap:10px}
-.slide .duo img{position:static;width:auto;height:100%;max-width:calc(50% - 5px);object-fit:cover;filter:none}
-.slide canvas{position:absolute;inset:0;width:100%;height:100%;filter:blur(28px) brightness(.55) saturate(1.15);transform:scale(1.15)}
+.duo{position:absolute;inset:0;display:flex;gap:8px;background:#000}
+.slide .duo img{position:static;flex:1;width:0;height:100%;object-fit:cover;object-position:50% 35%;filter:none}
 .scrim{position:absolute;inset:0;pointer-events:none;background:linear-gradient(to top,rgba(0,0,0,.62) 0,rgba(0,0,0,.26) 34%,rgba(0,0,0,0) 60%),linear-gradient(to bottom,rgba(0,0,0,.22),rgba(0,0,0,0) 18%)}
 .night{position:absolute;inset:0;background:#000;opacity:0;transition:opacity 3s;pointer-events:none}
 body.is-night .night{opacity:.86}
@@ -151,16 +149,6 @@ const req = (fn, fallback) => new Promise(r => {
   try { const q = fn(); q.onsuccess = () => r(q.result); q.onerror = () => r(fallback); } catch(e) { r(fallback); }
 });
 const allKeys = () => req(() => store('readonly').getAllKeys(), []);
-/* lista quais fotos estão em pé, sem carregar as imagens */
-const tallIds = () => new Promise(r => {
-  const set = new Set();
-  if (!db) return r(set);
-  try {
-    const q = store('readonly').openCursor();
-    q.onsuccess = () => { const c = q.result; if (!c) return r(set); if (c.value.h > c.value.w) set.add(c.key); c.continue(); };
-    q.onerror = () => r(set);
-  } catch(e) { r(set); }
-});
 const getPhoto = id => req(() => store('readonly').get(id), null);
 const addPhoto = rec => req(() => store('readwrite').add(rec), null);
 const clearAll = () => req(() => store('readwrite').clear(), null);
@@ -201,7 +189,7 @@ async function shrink(file) {
 }
 
 /* apresentação */
-let keys = [], order = [], pos = 0, timer = null, cur = null, tall = new Set();
+let keys = [], order = [], pos = 0, timer = null, cur = null;
 function reorder() {
   order = [...keys];
   if (S.shuffle) for (let i = order.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [order[i], order[j]] = [order[j], order[i]]; }
@@ -209,55 +197,26 @@ function reorder() {
 }
 async function show() {
   if (!keys.length) {
-    if (cur) { cur.el.remove(); cur.urls.forEach(u => URL.revokeObjectURL(u)); cur = null; }
+    if (cur) { cur.el.remove(); URL.revokeObjectURL(cur.url); cur = null; }
     hint.hidden = false; return;
   }
   hint.hidden = true;
-  let rec = null, id = null;
-  for (let t = 0; t < order.length && !rec; t++) { if (pos >= order.length) reorder(); id = order[pos++]; rec = await getPhoto(id); }
+  let rec = null;
+  for (let t = 0; t < order.length && !rec; t++) { if (pos >= order.length) reorder(); rec = await getPhoto(order[pos++]); }
   if (!rec) return;
+  const url = URL.createObjectURL(rec.blob);
   const el = document.createElement('div');
   el.className = 'slide';
-  const urls = [URL.createObjectURL(rec.blob)];
-
-  /* foto em pé procura outra foto em pé para aparecerem lado a lado, inteiras */
-  let rec2 = null;
-  if (rec.h > rec.w) {
-    let j = order.findIndex((k, i) => i >= pos && tall.has(k));
-    if (j < 0) j = order.findIndex((k, i) => i < pos - 1 && tall.has(k) && k !== id);
-    if (j >= 0) {
-      rec2 = await getPhoto(order[j]);
-      if (j >= pos) { [order[pos], order[j]] = [order[j], order[pos]]; pos++; }
-    }
-  }
-
-  let img;
-  if (rec2) {
-    urls.push(URL.createObjectURL(rec2.blob));
-    el.innerHTML = `<div class="duo"><img alt="" src="${urls[0]}"><img alt="" src="${urls[1]}"></div>`;
-    const imgs = el.querySelectorAll('img');
-    await Promise.all([...imgs].map(i => i.decode ? i.decode().catch(() => {}) : 0));
-    img = imgs[0];
-  } else {
-    el.innerHTML = `<img alt="" src="${urls[0]}">`;
-    img = el.querySelector('img');
-    if (img.decode) await img.decode().catch(() => {});
-  }
-
-  /* foto em pé sem par aparece inteira, e qualquer foto em pé ganha o fundo desfocado */
-  if (rec.h > rec.w) {
-    el.classList.add('tall');
-    const bg = document.createElement('canvas');
-    bg.width = 64; bg.height = 40;
-    const sh = rec.w * 40 / 64;
-    bg.getContext('2d').drawImage(img, 0, (rec.h - sh) / 2, rec.w, sh, 0, 0, 64, 40);
-    el.insertBefore(bg, el.firstChild);
-  }
-
+  /* foto em pé aparece duas vezes, lado a lado, cada uma preenchendo a sua metade da tela */
+  el.innerHTML = rec.h > rec.w
+    ? `<div class="duo"><img alt="" src="${url}"><img alt="" src="${url}"></div>`
+    : `<img alt="" src="${url}">`;
+  const img = el.querySelector('img');
+  if (img.decode) await img.decode().catch(() => {});
   stage.appendChild(el);
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('on')));
-  const old = cur; cur = {el, urls};
-  if (old) setTimeout(() => { old.el.remove(); old.urls.forEach(u => URL.revokeObjectURL(u)); }, 2800);
+  const old = cur; cur = {el, url};
+  if (old) setTimeout(() => { old.el.remove(); URL.revokeObjectURL(old.url); }, 2800);
 }
 function schedule() {
   clearTimeout(timer);
@@ -265,7 +224,6 @@ function schedule() {
 }
 async function reload() {
   keys = await allKeys();
-  tall = await tallIds();
   const n = keys.length;
   $('#count').textContent = !db ? 'O navegador não deixou guardar fotos aqui'
     : n ? `${n} ${n === 1 ? 'foto guardada' : 'fotos guardadas'} neste tablet` : 'Nenhuma foto guardada';
